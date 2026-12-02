@@ -79,6 +79,13 @@ public class ShiftService {
                 .stream().map(s -> toResponse(s, holidayDates)).toList();
     }
 
+    @Transactional(readOnly = true)
+    public List<FortnightHours> fortnightHours(LocalDate date) {
+        // no date means today in adelaide
+        LocalDate day = date != null ? date : LocalDate.now(AppTime.ZONE);
+        return fortnightChecker.hoursAround(currentUser.id(), day);
+    }
+
     private Set<LocalDate> holidayDates() {
         return Set.copyOf(holidays.findAllDates());
     }

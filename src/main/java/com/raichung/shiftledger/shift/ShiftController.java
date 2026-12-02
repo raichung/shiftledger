@@ -3,8 +3,10 @@ package com.raichung.shiftledger.shift;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.validation.Valid;
+import org.springframework.format.annotation.DateTimeFormat;
 import org.springframework.http.HttpStatus;
 import org.springframework.web.bind.annotation.*;
+import java.time.LocalDate;
 import java.util.List;
 
 @Tag(name = "Shifts")
@@ -30,5 +32,13 @@ public class ShiftController {
     @GetMapping
     public List<ShiftResponse> list() {
         return shiftService.list();
+    }
+
+    @GetMapping("/fortnights")
+    @Operation(summary = "Visa hours",
+            description = "Hours worked in the two visa fortnights around a date (today if left out). The limit is 48 hours during study periods.")
+    public List<FortnightHours> fortnights(
+            @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate date) {
+        return shiftService.fortnightHours(date);
     }
 }

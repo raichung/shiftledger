@@ -102,6 +102,29 @@ class ApiIntegrationTest {
                 .andExpect(status().isNotFound());
     }
 
+    @Test
+    void visaHoursAddUpPerFortnight() throws Exception {
+        String token = signUpAndLogIn(randomEmail());
+        long jobId = createJob(token);
+
+        // tue 24 nov, 8 hours, only inside the fortnight starting mon 23 nov
+        postShift(token, jobId, "2026-11-24T09:00:00+10:30", "2026-11-24T17:00:00+10:30", 0)
+                .andExpect(status().isCreated());
+        // tue 1 dec, 7.5 hours after the break, inside both fortnights
+        postShift(token, jobId, "2026-12-01T09:00:00+10:30", "2026-12-01T17:00:00+10:30", 30)
+                .andExpect(status().isCreated());
+
+        mvc.perform(get("/api/v1/shifts/fortnights?date=2026-12-02").header("Authorization", "Bearer " + token))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$[0].start").value("2026-11-23"))
+                .andExpect(jsonPath("$[0].hoursWorked").value(15.5))
+                .andExpect(jsonPath("$[1].start").value("2026-11-30"))
+                .andExpect(jsonPath("$[1].end").value("2026-12-13"))
+                .andExpect(jsonPath("$[1].hoursWorked").value(7.5))
+                .andExpect(jsonPath("$[1].hoursLeft").value(40.5))
+                .andExpect(jsonPath("$[1].overLimit").value(false));
+    }
+
     // helpers
 
     private String signUpAndLogIn(String email) throws Exception {

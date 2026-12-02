@@ -22,7 +22,7 @@ JUnit 5, Testcontainers, Docker, GitHub Actions, OpenAPI/Swagger, deployed on Re
 - Add jobs with their own weekday, Saturday, Sunday and public holiday rates
 - Log shifts and get the pay worked out automatically
 - Blocks overlapping shifts, even across different jobs
-- Warns when a visa fortnight goes over 48 hours
+- Warns when a visa fortnight goes over 48 hours, and shows hours used and left for the current fortnights
 - Everyone only ever sees their own data
 
 ## Run it locally
@@ -49,6 +49,7 @@ Then open http://localhost:8080/swagger-ui.html to try every endpoint in the bro
 | GET | `/api/v1/jobs` | Yes | List my jobs |
 | POST | `/api/v1/shifts` | Yes | Log a shift, returns pay and any warnings |
 | GET | `/api/v1/shifts` | Yes | List my shifts with pay |
+| GET | `/api/v1/shifts/fortnights` | Yes | Visa hours used and left in the two fortnights around a date |
 
 ## Data model
 
