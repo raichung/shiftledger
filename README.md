@@ -12,7 +12,7 @@ weekend and public holiday rates, and staying under the 48-hour fortnight limit,
 fast. ShiftLedger is a REST API that does both.
 
 **Stack:** Java 21, Spring Boot 4, Spring Security (JWT), PostgreSQL 17, Flyway, JPA/Hibernate,
-JUnit 5, Testcontainers, Docker, GitHub Actions, OpenAPI/Swagger, deployed on Render with Neon Postgres
+JUnit 5, Testcontainers, Docker, GitHub Actions, OpenAPI/Swagger, Spring AI with Claude, deployed on Render with Neon Postgres
 
 ![Swagger UI](docs/swagger.png)
 
@@ -23,7 +23,19 @@ JUnit 5, Testcontainers, Docker, GitHub Actions, OpenAPI/Swagger, deployed on Re
 - Log shifts and get the pay worked out automatically
 - Blocks overlapping shifts, even across different jobs
 - Warns when a visa fortnight goes over 48 hours, and shows hours used and left for the current fortnights
+- Type a shift in plain words ("worked 5 to 11 at the cafe saturday, 30 min break") and get a draft back to confirm
 - Everyone only ever sees their own data
+
+## AI shift entry
+
+`POST /api/v1/shifts/parse` sends the message to Claude (Haiku) through Spring AI and gets back
+structured JSON. The AI only suggests. The app then checks every field itself: the job must be one
+of yours, dates and times must parse, and night shifts roll over to the next day. Nothing is saved
+until you confirm, and saving goes through the normal shift endpoint, so the overlap and visa rules
+still apply. Each user gets 20 reads an hour.
+
+Tests never call the real AI. `ShiftReaderEvalTest` is a small eval set of real sentences that only
+runs when `ANTHROPIC_API_KEY` is set.
 
 ## Run it locally
 
@@ -38,6 +50,8 @@ docker compose up -d
 
 Then open http://localhost:8080/swagger-ui.html to try every endpoint in the browser.
 
+For AI shift entry, set `ANTHROPIC_API_KEY` before starting the app. Everything else works without it.
+
 ## Endpoints
 
 | Method | Path | Login needed | What it does |
@@ -50,6 +64,7 @@ Then open http://localhost:8080/swagger-ui.html to try every endpoint in the bro
 | POST | `/api/v1/shifts` | Yes | Log a shift, returns pay and any warnings |
 | GET | `/api/v1/shifts` | Yes | List my shifts with pay |
 | GET | `/api/v1/shifts/fortnights` | Yes | Visa hours used and left in the two fortnights around a date |
+| POST | `/api/v1/shifts/parse` | Yes | Read a shift from plain text, returns a draft (nothing saved) |
 
 ## Data model
 
