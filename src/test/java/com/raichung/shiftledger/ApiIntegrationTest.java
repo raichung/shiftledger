@@ -1,6 +1,8 @@
 package com.raichung.shiftledger;
 
 import com.jayway.jsonpath.JsonPath;
+import com.raichung.shiftledger.parse.AiShift;
+import com.raichung.shiftledger.parse.ShiftReader;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -8,9 +10,15 @@ import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.context.annotation.Import;
 import org.springframework.http.MediaType;
 import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.web.servlet.ResultActions;
 import java.util.UUID;
 
+import static org.hamcrest.Matchers.startsWith;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyList;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.BDDMockito.given;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
@@ -23,6 +31,10 @@ class ApiIntegrationTest {
 
     @Autowired
     MockMvc mvc;
+
+    // fake ai so tests never call claude or need a key
+    @MockitoBean
+    ShiftReader shiftReader;
 
     @Test
     void noTokenNoAccess() throws Exception {
@@ -123,6 +135,45 @@ class ApiIntegrationTest {
                 .andExpect(jsonPath("$[1].hoursWorked").value(7.5))
                 .andExpect(jsonPath("$[1].hoursLeft").value(40.5))
                 .andExpect(jsonPath("$[1].overLimit").value(false));
+    }
+
+    @Test
+    void parseReturnsADraftAndSavesNothing() throws Exception {
+        String token = signUpAndLogIn(randomEmail());
+        long jobId = createJob(token);
+        given(shiftReader.read(anyString(), anyList(), any()))
+                .willReturn(new AiShift("Test Cafe", "2026-11-07", "17:00", "23:00", 30, "", ""));
+
+        mvc.perform(post("/api/v1/shifts/parse")
+                        .header("Authorization", "Bearer " + token)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"text":"worked 5 to 11 at the cafe saturday, 30 min break"}
+                                """))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.jobId").value(jobId))
+                .andExpect(jsonPath("$.employerName").value("Test Cafe"))
+                .andExpect(jsonPath("$.startTime").value(startsWith("2026-11-07T17:00")))
+                .andExpect(jsonPath("$.breakMinutes").value(30))
+                .andExpect(jsonPath("$.problems").isEmpty());
+
+        // it's only a draft, so no shift exists yet
+        mvc.perform(get("/api/v1/shifts").header("Authorization", "Bearer " + token))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$").isEmpty());
+    }
+
+    @Test
+    void parseNeedsText() throws Exception {
+        String token = signUpAndLogIn(randomEmail());
+
+        mvc.perform(post("/api/v1/shifts/parse")
+                        .header("Authorization", "Bearer " + token)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"text":""}
+                                """))
+                .andExpect(status().isBadRequest());
     }
 
     // helpers

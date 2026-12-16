@@ -1,0 +1,687 @@
+From a30a9ea87b5fa7f5d1027c48ceb49fddf1446616 Mon Sep 17 00:00:00 2001
+From: x <x@x>
+Date: Wed, 16 Dec 2026 14:09:21 +1030
+Subject: [PATCH] AI shift entry: read a shift from plain text with Spring AI
+ and Claude
+
+---
+ README.md                                     |  17 ++-
+ pom.xml                                       |  16 +++
+ .../raichung/shiftledger/parse/AiShift.java   |  13 ++
+ .../shiftledger/parse/ClaudeShiftReader.java  |  48 +++++++
+ .../shiftledger/parse/ParseLimiter.java       |  38 ++++++
+ .../shiftledger/parse/ParseShiftRequest.java  |   7 +
+ .../shiftledger/parse/ShiftDraft.java         |  10 ++
+ .../parse/ShiftParseController.java           |  26 ++++
+ .../shiftledger/parse/ShiftParseService.java  | 126 ++++++++++++++++++
+ .../shiftledger/parse/ShiftReader.java        |  10 ++
+ src/main/resources/application.properties     |   6 +-
+ .../shiftledger/ApiIntegrationTest.java       |  51 +++++++
+ .../parse/ShiftParseServiceTest.java          |  74 ++++++++++
+ .../parse/ShiftReaderEvalTest.java            |  52 ++++++++
+ 14 files changed, 492 insertions(+), 2 deletions(-)
+ create mode 100644 src/main/java/com/raichung/shiftledger/parse/AiShift.java
+ create mode 100644 src/main/java/com/raichung/shiftledger/parse/ClaudeShiftReader.java
+ create mode 100644 src/main/java/com/raichung/shiftledger/parse/ParseLimiter.java
+ create mode 100644 src/main/java/com/raichung/shiftledger/parse/ParseShiftRequest.java
+ create mode 100644 src/main/java/com/raichung/shiftledger/parse/ShiftDraft.java
+ create mode 100644 src/main/java/com/raichung/shiftledger/parse/ShiftParseController.java
+ create mode 100644 src/main/java/com/raichung/shiftledger/parse/ShiftParseService.java
+ create mode 100644 src/main/java/com/raichung/shiftledger/parse/ShiftReader.java
+ create mode 100644 src/test/java/com/raichung/shiftledger/parse/ShiftParseServiceTest.java
+ create mode 100644 src/test/java/com/raichung/shiftledger/parse/ShiftReaderEvalTest.java
+
+diff --git a/README.md b/README.md
+index 1c74e5e..bd9a332 100644
+--- a/README.md
++++ b/README.md
+@@ -12,7 +12,7 @@ weekend and public holiday rates, and staying under the 48-hour fortnight limit,
+ fast. ShiftLedger is a REST API that does both.
+ 
+ **Stack:** Java 21, Spring Boot 4, Spring Security (JWT), PostgreSQL 17, Flyway, JPA/Hibernate,
+-JUnit 5, Testcontainers, Docker, GitHub Actions, OpenAPI/Swagger, deployed on Render with Neon Postgres
++JUnit 5, Testcontainers, Docker, GitHub Actions, OpenAPI/Swagger, Spring AI with Claude, deployed on Render with Neon Postgres
+ 
+ ![Swagger UI](docs/swagger.png)
+ 
+@@ -23,8 +23,20 @@ JUnit 5, Testcontainers, Docker, GitHub Actions, OpenAPI/Swagger, deployed on Re
+ - Log shifts and get the pay worked out automatically
+ - Blocks overlapping shifts, even across different jobs
+ - Warns when a visa fortnight goes over 48 hours, and shows hours used and left for the current fortnights
++- Type a shift in plain words ("worked 5 to 11 at the cafe saturday, 30 min break") and get a draft back to confirm
+ - Everyone only ever sees their own data
+ 
++## AI shift entry
++
++`POST /api/v1/shifts/parse` sends the message to Claude (Haiku) through Spring AI and gets back
++structured JSON. The AI only suggests. The app then checks every field itself: the job must be one
++of yours, dates and times must parse, and night shifts roll over to the next day. Nothing is saved
++until you confirm, and saving goes through the normal shift endpoint, so the overlap and visa rules
++still apply. Each user gets 20 reads an hour.
++
++Tests never call the real AI. `ShiftReaderEvalTest` is a small eval set of real sentences that only
++runs when `ANTHROPIC_API_KEY` is set.
++
+ ## Run it locally
+ 
+ You need Java 21 and Docker.
+@@ -38,6 +50,8 @@ docker compose up -d
+ 
+ Then open http://localhost:8080/swagger-ui.html to try every endpoint in the browser.
+ 
++For AI shift entry, set `ANTHROPIC_API_KEY` before starting the app. Everything else works without it.
++
+ ## Endpoints
+ 
+ | Method | Path | Login needed | What it does |
+@@ -50,6 +64,7 @@ Then open http://localhost:8080/swagger-ui.html to try every endpoint in the bro
+ | POST | `/api/v1/shifts` | Yes | Log a shift, returns pay and any warnings |
+ | GET | `/api/v1/shifts` | Yes | List my shifts with pay |
+ | GET | `/api/v1/shifts/fortnights` | Yes | Visa hours used and left in the two fortnights around a date |
++| POST | `/api/v1/shifts/parse` | Yes | Read a shift from plain text, returns a draft (nothing saved) |
+ 
+ ## Data model
+ 
+diff --git a/pom.xml b/pom.xml
+index 1135508..2155d99 100644
+--- a/pom.xml
++++ b/pom.xml
+@@ -28,7 +28,19 @@
+ 	</scm>
+ 	<properties>
+ 		<java.version>21</java.version>
++		<spring-ai.version>2.1.0</spring-ai.version>
+ 	</properties>
++	<dependencyManagement>
++		<dependencies>
++			<dependency>
++				<groupId>org.springframework.ai</groupId>
++				<artifactId>spring-ai-bom</artifactId>
++				<version>${spring-ai.version}</version>
++				<type>pom</type>
++				<scope>import</scope>
++			</dependency>
++		</dependencies>
++	</dependencyManagement>
+ 	<dependencies>
+ 		<dependency>
+ 			<groupId>org.springframework.boot</groupId>
+@@ -103,6 +115,10 @@
+ 			<artifactId>testcontainers-postgresql</artifactId>
+ 			<scope>test</scope>
+ 		</dependency>
++		<dependency>
++			<groupId>org.springframework.ai</groupId>
++			<artifactId>spring-ai-starter-model-anthropic</artifactId>
++		</dependency>
+ 		<dependency>
+ 			<groupId>org.springdoc</groupId>
+ 			<artifactId>springdoc-openapi-starter-webmvc-ui</artifactId>
+diff --git a/src/main/java/com/raichung/shiftledger/parse/AiShift.java b/src/main/java/com/raichung/shiftledger/parse/AiShift.java
+new file mode 100644
+index 0000000..a238878
+--- /dev/null
++++ b/src/main/java/com/raichung/shiftledger/parse/AiShift.java
+@@ -0,0 +1,13 @@
++package com.raichung.shiftledger.parse;
++
++// what the ai pulls out of the message. plain strings so we can check every field ourselves.
++// empty string means "not sure", never null, so the json schema stays simple
++public record AiShift(
++        String employerName, // copied from the user's job list, or "" if unclear
++        String date,         // yyyy-MM-dd
++        String startTime,    // HH:mm, 24 hour
++        String endTime,      // HH:mm, 24 hour
++        int breakMinutes,
++        String note,
++        String problem       // anything missing or unclear, "" if all good
++) {}
+diff --git a/src/main/java/com/raichung/shiftledger/parse/ClaudeShiftReader.java b/src/main/java/com/raichung/shiftledger/parse/ClaudeShiftReader.java
+new file mode 100644
+index 0000000..2a6cfa6
+--- /dev/null
++++ b/src/main/java/com/raichung/shiftledger/parse/ClaudeShiftReader.java
+@@ -0,0 +1,48 @@
++package com.raichung.shiftledger.parse;
++
++import org.springframework.ai.chat.client.ChatClient;
++import org.springframework.stereotype.Component;
++import java.time.LocalDate;
++import java.util.List;
++
++@Component
++class ClaudeShiftReader implements ShiftReader {
++
++    // the rules the model follows every time
++    private static final String RULES = """
++            You turn a casual worker's message about one shift into structured data.
++
++            Rules:
++            - employerName must be copied exactly from the user's job list. Short forms are fine to match,
++              like "woolies" for Woolworths or "the cafe" when only one job is a cafe. If you can't tell which job, use "".
++            - date is yyyy-MM-dd. Work out words like "today", "yesterday" or "saturday" from today's date.
++              Use the tense: "worked saturday" means the most recent saturday, "working saturday" means the next one.
++            - startTime and endTime are 24 hour HH:mm. Use common sense for am and pm, so "5 to 11" at a cafe at night is 17:00 to 23:00.
++            - breakMinutes is 0 if no break is mentioned.
++            - note is anything extra worth keeping, otherwise "".
++            - problem: if something important is missing or unclear, fill what you can and explain it in one short sentence.
++              Otherwise problem is "".
++            - If you don't know a value, use "". Never invent a job, a date or a time.
++            """;
++
++    private final ChatClient chat;
++
++    ClaudeShiftReader(ChatClient.Builder builder) {
++        this.chat = builder.defaultSystem(RULES).build();
++    }
++
++    @Override
++    public AiShift read(String text, List<String> employerNames, LocalDate today) {
++        String message = """
++                Today is %s (%s).
++                My jobs: %s
++                Message: %s
++                """.formatted(today, today.getDayOfWeek(), String.join(", ", employerNames), text);
++
++        // validateSchema checks the json and asks the model to fix it if it's wrong
++        return chat.prompt()
++                .user(message)
++                .call()
++                .entity(AiShift.class, spec -> spec.validateSchema());
++    }
++}
+diff --git a/src/main/java/com/raichung/shiftledger/parse/ParseLimiter.java b/src/main/java/com/raichung/shiftledger/parse/ParseLimiter.java
+new file mode 100644
+index 0000000..dcda2ce
+--- /dev/null
++++ b/src/main/java/com/raichung/shiftledger/parse/ParseLimiter.java
+@@ -0,0 +1,38 @@
++package com.raichung.shiftledger.parse;
++
++import org.springframework.stereotype.Component;
++import java.time.Duration;
++import java.time.Instant;
++import java.util.ArrayDeque;
++import java.util.Deque;
++import java.util.Map;
++import java.util.concurrent.ConcurrentHashMap;
++
++// stops one user from burning through the ai budget.
++// kept in memory, which is fine while the app runs on one server
++@Component
++public class ParseLimiter {
++
++    static final int MAX_PER_HOUR = 20;
++
++    private final Map<Long, Deque<Instant>> recent = new ConcurrentHashMap<>();
++
++    // true if this user can make another call right now
++    public boolean tryAcquire(Long userId) {
++        Instant now = Instant.now();
++        Instant hourAgo = now.minus(Duration.ofHours(1));
++        Deque<Instant> times = recent.computeIfAbsent(userId, id -> new ArrayDeque<>());
++
++        synchronized (times) {
++            // forget calls older than an hour
++            while (!times.isEmpty() && times.peekFirst().isBefore(hourAgo)) {
++                times.pollFirst();
++            }
++            if (times.size() >= MAX_PER_HOUR) {
++                return false;
++            }
++            times.addLast(now);
++            return true;
++        }
++    }
++}
+diff --git a/src/main/java/com/raichung/shiftledger/parse/ParseShiftRequest.java b/src/main/java/com/raichung/shiftledger/parse/ParseShiftRequest.java
+new file mode 100644
+index 0000000..6b032ea
+--- /dev/null
++++ b/src/main/java/com/raichung/shiftledger/parse/ParseShiftRequest.java
+@@ -0,0 +1,7 @@
++package com.raichung.shiftledger.parse;
++
++import jakarta.validation.constraints.NotBlank;
++import jakarta.validation.constraints.Size;
++
++// short limit keeps the ai cost tiny
++public record ParseShiftRequest(@NotBlank @Size(max = 300) String text) {}
+diff --git a/src/main/java/com/raichung/shiftledger/parse/ShiftDraft.java b/src/main/java/com/raichung/shiftledger/parse/ShiftDraft.java
+new file mode 100644
+index 0000000..e416fef
+--- /dev/null
++++ b/src/main/java/com/raichung/shiftledger/parse/ShiftDraft.java
+@@ -0,0 +1,10 @@
++package com.raichung.shiftledger.parse;
++
++import java.time.OffsetDateTime;
++import java.util.List;
++
++// a shift the user still has to check. nothing is saved yet.
++// the fields match the normal create shift request, so the frontend can post it straight to /api/v1/shifts
++public record ShiftDraft(Long jobId, String employerName,
++                         OffsetDateTime startTime, OffsetDateTime endTime,
++                         int breakMinutes, String note, List<String> problems) {}
+diff --git a/src/main/java/com/raichung/shiftledger/parse/ShiftParseController.java b/src/main/java/com/raichung/shiftledger/parse/ShiftParseController.java
+new file mode 100644
+index 0000000..1532e91
+--- /dev/null
++++ b/src/main/java/com/raichung/shiftledger/parse/ShiftParseController.java
+@@ -0,0 +1,26 @@
++package com.raichung.shiftledger.parse;
++
++import io.swagger.v3.oas.annotations.Operation;
++import io.swagger.v3.oas.annotations.tags.Tag;
++import jakarta.validation.Valid;
++import org.springframework.web.bind.annotation.*;
++
++@Tag(name = "Shifts")
++@RestController
++@RequestMapping("/api/v1/shifts")
++public class ShiftParseController {
++
++    private final ShiftParseService parseService;
++
++    public ShiftParseController(ShiftParseService parseService) {
++        this.parseService = parseService;
++    }
++
++    @PostMapping("/parse")
++    @Operation(summary = "Read a shift from plain text",
++            description = "Turns a message like \"worked 5 to 11 at the cafe saturday\" into a draft shift. "
++                    + "Nothing is saved. Post the draft to /api/v1/shifts once the user confirms it.")
++    public ShiftDraft parse(@Valid @RequestBody ParseShiftRequest request) {
++        return parseService.parse(request);
++    }
++}
+diff --git a/src/main/java/com/raichung/shiftledger/parse/ShiftParseService.java b/src/main/java/com/raichung/shiftledger/parse/ShiftParseService.java
+new file mode 100644
+index 0000000..dc8bc67
+--- /dev/null
++++ b/src/main/java/com/raichung/shiftledger/parse/ShiftParseService.java
+@@ -0,0 +1,126 @@
++package com.raichung.shiftledger.parse;
++
++import com.raichung.shiftledger.common.AppTime;
++import com.raichung.shiftledger.common.CurrentUser;
++import com.raichung.shiftledger.job.Job;
++import com.raichung.shiftledger.job.JobRepository;
++import org.slf4j.Logger;
++import org.slf4j.LoggerFactory;
++import org.springframework.http.HttpStatus;
++import org.springframework.stereotype.Service;
++import org.springframework.web.server.ResponseStatusException;
++import java.time.LocalDate;
++import java.time.LocalTime;
++import java.time.OffsetDateTime;
++import java.time.format.DateTimeParseException;
++import java.util.ArrayList;
++import java.util.List;
++import java.util.function.Function;
++
++@Service
++public class ShiftParseService {
++
++    private static final Logger log = LoggerFactory.getLogger(ShiftParseService.class);
++
++    private final ShiftReader reader;
++    private final JobRepository jobs;
++    private final CurrentUser currentUser;
++    private final ParseLimiter limiter;
++
++    public ShiftParseService(ShiftReader reader, JobRepository jobs, CurrentUser currentUser, ParseLimiter limiter) {
++        this.reader = reader;
++        this.jobs = jobs;
++        this.currentUser = currentUser;
++        this.limiter = limiter;
++    }
++
++    // no @Transactional on purpose: the ai call takes a second or two
++    // and we don't want to hold a database connection while we wait
++    public ShiftDraft parse(ParseShiftRequest req) {
++        Long userId = currentUser.id();
++
++        if (!limiter.tryAcquire(userId)) {
++            throw new ResponseStatusException(HttpStatus.TOO_MANY_REQUESTS,
++                    "Too many tries this hour, please use the form for now");
++        }
++
++        List<Job> myJobs = jobs.findAllByUserIdOrderByEmployerNameAsc(userId);
++        if (myJobs.isEmpty()) {
++            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Add a job first");
++        }
++
++        AiShift ai;
++        try {
++            List<String> names = myJobs.stream().map(Job::getEmployerName).toList();
++            ai = reader.read(req.text(), names, LocalDate.now(AppTime.ZONE));
++        } catch (RuntimeException e) {
++            // no key, network down, model gave up... the normal form still works
++            log.warn("shift reader failed", e);
++            throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE,
++                    "Couldn't read that right now, please use the form");
++        }
++
++        return toDraft(ai, myJobs);
++    }
++
++    // never trust the ai output, check every field ourselves
++    static ShiftDraft toDraft(AiShift ai, List<Job> myJobs) {
++        List<String> problems = new ArrayList<>();
++        if (ai.problem() != null && !ai.problem().isBlank()) {
++            problems.add(ai.problem());
++        }
++
++        // the job has to be one of the user's own jobs
++        Job job = findJob(ai.employerName(), myJobs);
++        if (job == null) {
++            problems.add("Pick which job this was for");
++        }
++
++        LocalDate date = parseOrNull(ai.date(), LocalDate::parse);
++        LocalTime start = parseOrNull(ai.startTime(), LocalTime::parse);
++        LocalTime end = parseOrNull(ai.endTime(), LocalTime::parse);
++
++        OffsetDateTime startAt = null;
++        OffsetDateTime endAt = null;
++        if (date == null || start == null || end == null) {
++            problems.add("Check the date and times");
++        } else if (start.equals(end)) {
++            problems.add("Start and end times are the same");
++        } else {
++            startAt = date.atTime(start).atZone(AppTime.ZONE).toOffsetDateTime();
++            // ends before it starts, so it goes past midnight (like 10pm to 6am)
++            LocalDate endDate = end.isAfter(start) ? date : date.plusDays(1);
++            endAt = endDate.atTime(end).atZone(AppTime.ZONE).toOffsetDateTime();
++        }
++
++        int breakMinutes = Math.max(0, ai.breakMinutes());
++        String note = ai.note() == null || ai.note().isBlank() ? null : ai.note().trim();
++
++        return new ShiftDraft(
++                job == null ? null : job.getId(),
++                job == null ? null : job.getEmployerName(),
++                startAt, endAt, breakMinutes, note, problems);
++    }
++
++    private static Job findJob(String name, List<Job> myJobs) {
++        if (name == null || name.isBlank()) {
++            return null;
++        }
++        return myJobs.stream()
++                .filter(j -> j.getEmployerName().equalsIgnoreCase(name.trim()))
++                .findFirst()
++                .orElse(null);
++    }
++
++    // "17:00" -> 17:00, rubbish -> null
++    private static <T> T parseOrNull(String value, Function<String, T> parser) {
++        if (value == null || value.isBlank()) {
++            return null;
++        }
++        try {
++            return parser.apply(value.trim());
++        } catch (DateTimeParseException e) {
++            return null;
++        }
++    }
++}
+diff --git a/src/main/java/com/raichung/shiftledger/parse/ShiftReader.java b/src/main/java/com/raichung/shiftledger/parse/ShiftReader.java
+new file mode 100644
+index 0000000..dbcf149
+--- /dev/null
++++ b/src/main/java/com/raichung/shiftledger/parse/ShiftReader.java
+@@ -0,0 +1,10 @@
++package com.raichung.shiftledger.parse;
++
++import java.time.LocalDate;
++import java.util.List;
++
++// turns a plain sentence into shift details. the real one calls claude, tests use a fake
++public interface ShiftReader {
++
++    AiShift read(String text, List<String> employerNames, LocalDate today);
++}
+diff --git a/src/main/resources/application.properties b/src/main/resources/application.properties
+index 984381c..dac993b 100644
+--- a/src/main/resources/application.properties
++++ b/src/main/resources/application.properties
+@@ -16,4 +16,8 @@ server.port=${PORT:8080}
+ 
+ # render handles https in front of the app, so trust its forwarded headers
+ # (without this, swagger builds http links and the browser blocks them)
+-server.forward-headers-strategy=framework
+\ No newline at end of file
++server.forward-headers-strategy=framework
++# ai shift reading. the real key lives in render, never commit it
++spring.ai.anthropic.api-key=${ANTHROPIC_API_KEY:not-set}
++spring.ai.anthropic.chat.model=claude-haiku-5-5
++spring.ai.anthropic.chat.max-tokens=300
+diff --git a/src/test/java/com/raichung/shiftledger/ApiIntegrationTest.java b/src/test/java/com/raichung/shiftledger/ApiIntegrationTest.java
+index 429edd6..c5786ab 100644
+--- a/src/test/java/com/raichung/shiftledger/ApiIntegrationTest.java
++++ b/src/test/java/com/raichung/shiftledger/ApiIntegrationTest.java
+@@ -1,6 +1,8 @@
+ package com.raichung.shiftledger;
+ 
+ import com.jayway.jsonpath.JsonPath;
++import com.raichung.shiftledger.parse.AiShift;
++import com.raichung.shiftledger.parse.ShiftReader;
+ import org.junit.jupiter.api.Test;
+ import org.springframework.beans.factory.annotation.Autowired;
+ import org.springframework.boot.test.context.SpringBootTest;
+@@ -8,9 +10,15 @@ import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
+ import org.springframework.context.annotation.Import;
+ import org.springframework.http.MediaType;
+ import org.springframework.test.web.servlet.MockMvc;
++import org.springframework.test.context.bean.override.mockito.MockitoBean;
+ import org.springframework.test.web.servlet.ResultActions;
+ import java.util.UUID;
+ 
++import static org.hamcrest.Matchers.startsWith;
++import static org.mockito.ArgumentMatchers.any;
++import static org.mockito.ArgumentMatchers.anyList;
++import static org.mockito.ArgumentMatchers.anyString;
++import static org.mockito.BDDMockito.given;
+ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
+@@ -24,6 +32,10 @@ class ApiIntegrationTest {
+     @Autowired
+     MockMvc mvc;
+ 
++    // fake ai so tests never call claude or need a key
++    @MockitoBean
++    ShiftReader shiftReader;
++
+     @Test
+     void noTokenNoAccess() throws Exception {
+         mvc.perform(get("/api/v1/jobs"))
+@@ -125,6 +137,45 @@ class ApiIntegrationTest {
+                 .andExpect(jsonPath("$[1].overLimit").value(false));
+     }
+ 
++    @Test
++    void parseReturnsADraftAndSavesNothing() throws Exception {
++        String token = signUpAndLogIn(randomEmail());
++        long jobId = createJob(token);
++        given(shiftReader.read(anyString(), anyList(), any()))
++                .willReturn(new AiShift("Test Cafe", "2026-11-07", "17:00", "23:00", 30, "", ""));
++
++        mvc.perform(post("/api/v1/shifts/parse")
++                        .header("Authorization", "Bearer " + token)
++                        .contentType(MediaType.APPLICATION_JSON)
++                        .content("""
++                                {"text":"worked 5 to 11 at the cafe saturday, 30 min break"}
++                                """))
++                .andExpect(status().isOk())
++                .andExpect(jsonPath("$.jobId").value(jobId))
++                .andExpect(jsonPath("$.employerName").value("Test Cafe"))
++                .andExpect(jsonPath("$.startTime").value(startsWith("2026-11-07T17:00")))
++                .andExpect(jsonPath("$.breakMinutes").value(30))
++                .andExpect(jsonPath("$.problems").isEmpty());
++
++        // it's only a draft, so no shift exists yet
++        mvc.perform(get("/api/v1/shifts").header("Authorization", "Bearer " + token))
++                .andExpect(status().isOk())
++                .andExpect(jsonPath("$").isEmpty());
++    }
++
++    @Test
++    void parseNeedsText() throws Exception {
++        String token = signUpAndLogIn(randomEmail());
++
++        mvc.perform(post("/api/v1/shifts/parse")
++                        .header("Authorization", "Bearer " + token)
++                        .contentType(MediaType.APPLICATION_JSON)
++                        .content("""
++                                {"text":""}
++                                """))
++                .andExpect(status().isBadRequest());
++    }
++
+     // helpers
+ 
+     private String signUpAndLogIn(String email) throws Exception {
+diff --git a/src/test/java/com/raichung/shiftledger/parse/ShiftParseServiceTest.java b/src/test/java/com/raichung/shiftledger/parse/ShiftParseServiceTest.java
+new file mode 100644
+index 0000000..790d557
+--- /dev/null
++++ b/src/test/java/com/raichung/shiftledger/parse/ShiftParseServiceTest.java
+@@ -0,0 +1,74 @@
++package com.raichung.shiftledger.parse;
++
++import com.raichung.shiftledger.job.Job;
++import org.junit.jupiter.api.Test;
++import java.math.BigDecimal;
++import java.time.OffsetDateTime;
++import java.util.List;
++
++import static org.assertj.core.api.Assertions.assertThat;
++
++// checks our own safety net around the ai, no ai call needed
++class ShiftParseServiceTest {
++
++    private final List<Job> myJobs = List.of(job("Corner Cafe"), job("Woolworths"));
++
++    @Test
++    void goodAnswerBecomesADraft() {
++        AiShift ai = new AiShift("Corner Cafe", "2026-12-12", "17:00", "23:00", 30, "", "");
++
++        ShiftDraft draft = ShiftParseService.toDraft(ai, myJobs);
++
++        assertThat(draft.employerName()).isEqualTo("Corner Cafe");
++        assertThat(draft.startTime()).isEqualTo(OffsetDateTime.parse("2026-12-12T17:00+10:30"));
++        assertThat(draft.endTime()).isEqualTo(OffsetDateTime.parse("2026-12-12T23:00+10:30"));
++        assertThat(draft.breakMinutes()).isEqualTo(30);
++        assertThat(draft.note()).isNull();
++        assertThat(draft.problems()).isEmpty();
++    }
++
++    @Test
++    void nightShiftEndsNextDay() {
++        AiShift ai = new AiShift("Woolworths", "2026-12-15", "22:00", "06:00", 0, "", "");
++
++        ShiftDraft draft = ShiftParseService.toDraft(ai, myJobs);
++
++        assertThat(draft.endTime()).isEqualTo(OffsetDateTime.parse("2026-12-16T06:00+10:30"));
++        assertThat(draft.problems()).isEmpty();
++    }
++
++    @Test
++    void jobThatIsNotMineIsDropped() {
++        AiShift ai = new AiShift("McDonalds", "2026-12-15", "16:00", "20:00", 0, "", "");
++
++        ShiftDraft draft = ShiftParseService.toDraft(ai, myJobs);
++
++        assertThat(draft.jobId()).isNull();
++        assertThat(draft.employerName()).isNull();
++        assertThat(draft.problems()).contains("Pick which job this was for");
++    }
++
++    @Test
++    void badTimeIsFlaggedNotGuessed() {
++        AiShift ai = new AiShift("Corner Cafe", "2026-12-12", "5pm", "23:00", 0, "", "");
++
++        ShiftDraft draft = ShiftParseService.toDraft(ai, myJobs);
++
++        assertThat(draft.startTime()).isNull();
++        assertThat(draft.problems()).contains("Check the date and times");
++    }
++
++    @Test
++    void aiProblemIsPassedOn() {
++        AiShift ai = new AiShift("", "2026-12-03", "13:30", "18:00", 0, "", "Which job was this for?");
++
++        ShiftDraft draft = ShiftParseService.toDraft(ai, myJobs);
++
++        assertThat(draft.problems()).contains("Which job was this for?", "Pick which job this was for");
++    }
++
++    private static Job job(String name) {
++        return new Job(1L, name, new BigDecimal("30.50"), new BigDecimal("36.60"),
++                new BigDecimal("42.70"), new BigDecimal("61.00"));
++    }
++}
+diff --git a/src/test/java/com/raichung/shiftledger/parse/ShiftReaderEvalTest.java b/src/test/java/com/raichung/shiftledger/parse/ShiftReaderEvalTest.java
+new file mode 100644
+index 0000000..e647da7
+--- /dev/null
++++ b/src/test/java/com/raichung/shiftledger/parse/ShiftReaderEvalTest.java
+@@ -0,0 +1,52 @@
++package com.raichung.shiftledger.parse;
++
++import com.raichung.shiftledger.TestcontainersConfiguration;
++import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
++import org.junit.jupiter.params.ParameterizedTest;
++import org.junit.jupiter.params.provider.CsvSource;
++import org.springframework.beans.factory.annotation.Autowired;
++import org.springframework.boot.test.context.SpringBootTest;
++import org.springframework.context.annotation.Import;
++import java.time.LocalDate;
++import java.util.List;
++
++import static org.assertj.core.api.Assertions.assertThat;
++
++// the eval: real sentences sent to the real model, checked against the answer we expect.
++// costs a fraction of a cent per run, so it only runs when ANTHROPIC_API_KEY is set (never in ci)
++@SpringBootTest
++@Import(TestcontainersConfiguration.class)
++@EnabledIfEnvironmentVariable(named = "ANTHROPIC_API_KEY", matches = ".+")
++class ShiftReaderEvalTest {
++
++    // wednesday, so "saturday" and "monday" have one right answer
++    private static final LocalDate TODAY = LocalDate.of(2026, 12, 16);
++    private static final List<String> JOBS = List.of("Corner Cafe", "Sunrise Aged Care", "Woolworths");
++
++    @Autowired
++    ShiftReader reader;
++
++    @ParameterizedTest(name = "{0}")
++    @CsvSource(delimiter = '|', quoteCharacter = '"', textBlock = """
++            worked 5 to 11 at the cafe saturday, 30 min break   | Corner Cafe       | 2026-12-12 | 17:00 | 23:00 | 30
++            woolies 9am-3pm today                               | Woolworths        | 2026-12-16 | 09:00 | 15:00 | 0
++            night shift at sunrise yesterday 10pm to 6am        | Sunrise Aged Care | 2026-12-15 | 22:00 | 06:00 | 0
++            I'm working at the cafe next monday 7 till 3        | Corner Cafe       | 2026-12-21 | 07:00 | 15:00 | 0
++            did a shift on 3 dec from 1:30 to 6pm, no break     | ""                | 2026-12-03 | 13:30 | 18:00 | 0
++            worked at mcdonalds 4-8pm tuesday                   | ""                | 2026-12-15 | 16:00 | 20:00 | 0
++            """)
++    void readsTheShift(String text, String job, String date, String start, String end, int breakMinutes) {
++        AiShift ai = reader.read(text, JOBS, TODAY);
++
++        assertThat(ai.employerName()).isEqualTo(job);
++        assertThat(ai.date()).isEqualTo(date);
++        assertThat(ai.startTime()).isEqualTo(start);
++        assertThat(ai.endTime()).isEqualTo(end);
++        assertThat(ai.breakMinutes()).isEqualTo(breakMinutes);
++
++        // no job means the model should say what's missing
++        if (job.isEmpty()) {
++            assertThat(ai.problem()).isNotBlank();
++        }
++    }
++}
+-- 
+2.43.0
+
