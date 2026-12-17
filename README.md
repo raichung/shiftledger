@@ -117,6 +117,7 @@ src/main/java/com/raichung/shiftledger
 ├── user/     sign up, login, tokens
 ├── job/      jobs and pay rates
 ├── shift/    shifts, overlap check, 48-hour warning
+├── parse/    AI shift entry: Claude reads a sentence, the app checks it
 ├── pay/      pay calculator
 └── holiday/  public holidays
 ```
