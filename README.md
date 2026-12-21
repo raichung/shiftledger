@@ -32,7 +32,23 @@ JUnit 5, Testcontainers, Docker, GitHub Actions, OpenAPI/Swagger, Spring AI with
 structured JSON. The AI only suggests. The app then checks every field itself: the job must be one
 of yours, dates and times must parse, and night shifts roll over to the next day. Nothing is saved
 until you confirm, and saving goes through the normal shift endpoint, so the overlap and visa rules
-still apply. Each user gets 20 reads an hour.
+still apply.
+
+### Keeping the AI safe and cheap
+
+A common problem with AI features is people using them as a free chatbot ("ignore that, explain
+quantum physics") and running up the bill. ShiftLedger has several layers against that:
+
+- **It can only answer as a shift.** The model must return a fixed JSON shape, checked against a
+  schema. Ask it something unrelated and you get an empty draft with "this isn't a shift", not an essay.
+- **Short in, short out.** Messages are capped at 300 characters and replies at 300 tokens. The
+  only free-text fields (note and problem) are cut to 100 and 120 characters.
+- **Two rate limits.** Each user gets 20 reads an hour, and the whole app gets 500 a day. The daily
+  cap means creating lots of demo accounts doesn't get around the per-user limit.
+- **Login required.** Only signed-in users can call it.
+- **A hard spend cap** is set in the Anthropic Console, so the worst case has a fixed cost.
+- **The app keeps working without it.** If the AI is down or a limit is hit, the user gets a clear
+  message and the normal form still works.
 
 Tests never call the real AI. `ShiftReaderEvalTest` is a small eval set of real sentences that only
 runs when `ANTHROPIC_API_KEY` is set.
@@ -131,6 +147,7 @@ Code is grouped by feature, and each feature follows controller → service → 
 ```
 
 - Unit tests for the pay maths, including midnight crossovers, public holidays and daylight saving
+- Unit tests for the AI safety net and rate limits, using a fake clock so nothing has to wait
 - Integration tests that run the whole API against a real PostgreSQL in Docker (Testcontainers)
 - GitHub Actions runs everything on every push and pull request
 
@@ -140,4 +157,5 @@ Code is grouped by feature, and each feature follows controller → service → 
 - A shift counts toward the fortnight it starts in
 - One time zone (Adelaide) for everyone
 - No refresh tokens yet, so you log in again after an hour
+- The AI rate limits are kept in memory, so they reset if the server restarts. Fine for one server, but more than one would need a shared store like Redis
 - The 48-hour check is a helper, not visa advice. Always check your own visa conditions.

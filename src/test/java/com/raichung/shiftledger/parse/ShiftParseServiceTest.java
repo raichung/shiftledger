@@ -67,6 +67,17 @@ class ShiftParseServiceTest {
         assertThat(draft.problems()).contains("Which job was this for?", "Pick which job this was for");
     }
 
+    @Test
+    void longNoteIsCutShort() {
+        String essay = "Time complexity describes how running time grows with input size. ".repeat(10);
+        AiShift ai = new AiShift("Corner Cafe", "2026-12-12", "17:00", "23:00", 0, essay, essay);
+
+        ShiftDraft draft = ShiftParseService.toDraft(ai, myJobs);
+
+        assertThat(draft.note()).hasSizeLessThanOrEqualTo(ShiftParseService.MAX_NOTE).endsWith("...");
+        assertThat(draft.problems().get(0)).hasSizeLessThanOrEqualTo(ShiftParseService.MAX_PROBLEM).endsWith("...");
+    }
+
     private static Job job(String name) {
         return new Job(1L, name, new BigDecimal("30.50"), new BigDecimal("36.60"),
                 new BigDecimal("42.70"), new BigDecimal("61.00"));

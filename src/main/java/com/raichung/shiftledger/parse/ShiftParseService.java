@@ -22,6 +22,10 @@ public class ShiftParseService {
 
     private static final Logger log = LoggerFactory.getLogger(ShiftParseService.class);
 
+    // the only free text the ai sends back, kept short so it can't be used as a free chatbot
+    static final int MAX_NOTE = 100;
+    static final int MAX_PROBLEM = 120;
+
     private final ShiftReader reader;
     private final JobRepository jobs;
     private final CurrentUser currentUser;
@@ -39,9 +43,12 @@ public class ShiftParseService {
     public ShiftDraft parse(ParseShiftRequest req) {
         Long userId = currentUser.id();
 
-        if (!limiter.tryAcquire(userId)) {
-            throw new ResponseStatusException(HttpStatus.TOO_MANY_REQUESTS,
+        switch (limiter.tryAcquire(userId)) {
+            case USER_LIMIT -> throw new ResponseStatusException(HttpStatus.TOO_MANY_REQUESTS,
                     "Too many tries this hour, please use the form for now");
+            case DAILY_LIMIT -> throw new ResponseStatusException(HttpStatus.TOO_MANY_REQUESTS,
+                    "The AI helper has hit today's limit, please use the form");
+            case OK -> { }
         }
 
         List<Job> myJobs = jobs.findAllByUserIdOrderByEmployerNameAsc(userId);
@@ -66,8 +73,9 @@ public class ShiftParseService {
     // never trust the ai output, check every field ourselves
     static ShiftDraft toDraft(AiShift ai, List<Job> myJobs) {
         List<String> problems = new ArrayList<>();
-        if (ai.problem() != null && !ai.problem().isBlank()) {
-            problems.add(ai.problem());
+        String aiProblem = shorten(ai.problem(), MAX_PROBLEM);
+        if (aiProblem != null) {
+            problems.add(aiProblem);
         }
 
         // the job has to be one of the user's own jobs
@@ -94,12 +102,21 @@ public class ShiftParseService {
         }
 
         int breakMinutes = Math.max(0, ai.breakMinutes());
-        String note = ai.note() == null || ai.note().isBlank() ? null : ai.note().trim();
+        String note = shorten(ai.note(), MAX_NOTE);
 
         return new ShiftDraft(
                 job == null ? null : job.getId(),
                 job == null ? null : job.getEmployerName(),
                 startAt, endAt, breakMinutes, note, problems);
+    }
+
+    // blank -> null, long -> cut to max characters with "..." on the end
+    static String shorten(String text, int max) {
+        if (text == null || text.isBlank()) {
+            return null;
+        }
+        String t = text.trim();
+        return t.length() <= max ? t : t.substring(0, max - 3).trim() + "...";
     }
 
     private static Job findJob(String name, List<Job> myJobs) {
